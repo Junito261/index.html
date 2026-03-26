@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sky Sprint</title>
+<style>
+body { margin:0; overflow:hidden; background:#111; color:white; font-family:sans-serif;}
+#ui { position:fixed; top:10px; left:10px; font-size:18px; z-index:2; }
+#inventory { position:fixed; bottom:10px; left:50%; transform:translateX(-50%); font-size:16px; z-index:2; }
+#menu, #gameOver {
+  position:fixed; top:50%; left:50%;
+  transform:translate(-50%,-50%);
+  text-align:center;
+  z-index:2;
+}
+button { padding:10px 20px; margin:10px; font-size:18px; cursor:pointer;}
+#gameOver { display:none; }
+#platformChoice { margin-bottom:20px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui">Height: 0 | Speed: 0 KPH</div>
+<div id="inventory">Inventory: - - - (Z/X/C)</div>
+
+<div id="menu">
+<h1>Sky Sprint</h1>
+<div id="platformChoice">
+<h3>Choose Placeable Platform:</h3>
+<button onclick="choosePlatform('green')">Green (Normal)</button>
+<button onclick="choosePlatform('red')">Red (Weak)</button>
+<button onclick="choosePlatform('blue')">Blue (Moving)</button>
+</div>
+<h3>Select Difficulty:</h3>
+<button onclick="startGame('easy')">Easy</button>
+<button onclick="startGame('medium')">Medium</button>
+<button onclick="startGame('harsh')">Harsh</button>
+</div>
+
+<div id="gameOver">
+<h1>Game Over</h1>
+<button onclick="restartGame()">Restart</button>
+<button onclick="quitToMenu()">Quit to Menu</button>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+canvas.width=window.innerWidth;
+canvas.height=window.innerHeight;
+
+let state="menu";
+let difficulty="easy";
+let platformChoice="green";
+
+let keys={};
+let justPressed={};
+let lastTap={a:0,d:0};
+
+document.addEventListener("keydown",e=>{
+  let k=e.key.toLowerCase();
+  if(!keys[k]) justPressed[k]=true;
+  keys[k]=true;
+});
+document.addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+
+function choosePlatform(color){ platformChoice=color; }
+
+class Player{
+  constructor(){
+    this.w=20; this.h=30;
+    this.speed=5; this.accel=0; this.maxSpeed=10;
+    this.sweat=[]; this.placeCooldown=0; this.placeMaxCooldown=3000;
+    this.jumpBoost=0; this.speedBoost=0; this.jumpCount=0; this.onGround=false;
+    this.vx=0; this.vy=0; this.dashing=0;
+    this.inventory=[];
+  }
+  spawn(x,y){
+    this.x=x; this.y=y; this.vx=0; this.vy=0;
+    this.accel=0; this.sweat=[]; this.placeCooldown=0; this.jumpBoost=0;
+    this.speedBoost=0; this.jumpCount=0; this.onGround=false; this.dashing=0;
+    this.inventory=[];
+  }
+  dash(dir){ this.vx=dir*18; this.dashing=12; }
+  useAbility(slot){
+    if(this.inventory[slot]){
+      const ab=this.inventory[slot];
+      if(ab.type==="jump") this.jumpBoost=5;
+      else if(ab.type==="speed") this.speedBoost=3;
+      else if(ab.type==="temp") platforms.push(new Platform(this.x,this.y-40,this.w*2,"normal"));
+      this.inventory[slot]=null;
+    }
+  }
+  update(){
+    let now=Date.now();
+    if(justPressed["z"]) this.useAbility(0);
+    if(justPressed["x"]) this.useAbility(1);
+    if(justPressed["c"]) this.useAbility(2);
+
+    // Double-tap dash
+    if(justPressed["a"]){ if(now-lastTap.a<300){ this.dash(-1); } lastTap.a=now; } 
+    if(justPressed["d"]){ if(now-lastTap.d<300){ this.dash(1); } lastTap.d=now; }
+
+    let hspeed=this.speed+(this.speedBoost||0);
+    if(this.dashing<=0){
+      if(keys["a"]||keys["arrowleft"]){ if(justPressed["a"]) this.accel=Math.min(this.accel+0.3,this.maxSpeed); this.vx=-hspeed-this.accel; }
+      else if(keys["d"]||keys["arrowright"]){ if(justPressed["d"]) this.accel=Math.min(this.accel+0.3,this.maxSpeed); this.vx=hspeed+this.accel; }
+      else { this.vx*=0.8; this.accel*=0.8; }
+    } else this.dashing--;
+
+    let onWallLeft=false, onWallRight=false;
+
+    // Wall collision
+    for(let p of platforms){
+      if(!p.hasWall) continue;
+      // left wall
+      if(this.x < p.x && this.x + this.w > p.x - 5 && this.y + this.h > p.y - 50 && this.y < p.y){
+        this.x = p.x - this.w;
+        onWallLeft = true;
+        this.vx = 0;
+      }
+      // right wall
+      if(this.x + this.w > p.x + p.w && this.x < p.x + p.w + 5 && this.y + this.h > p.y - 50 && this.y < p.y){
+        this.x = p.x + p.w;
+        onWallRight = true;
+        this.vx = 0;
+      }
+    }
+
+    // Jump handling
+    if(justPressed["w"]||justPressed["arrowup"]||justPressed[" "]){
+      let jp=0;
+      if(this.onGround) jp=-12;
+      else if(this.jumpCount<2){
+        if(difficulty==="easy") jp=-16-this.jumpBoost;
+        else if(difficulty==="medium") jp=-14-this.jumpBoost;
+        else jp=-12-this.jumpBoost;
+      }
+      else if(onWallLeft || onWallRight){
+        jp=-12;
+        this.vx = onWallLeft ? 6 : -6;
+        this.jumpCount=1;
+      }
+      if(jp!==0){
+        this.vy=jp;
+        this.jumpCount++;
+        let amt = (this.jumpCount===1?3:8);
+        for(let i=0;i<amt;i++) this.sweat.push({x:this.x+this.w/2,y:this.y,vx:(Math.random()-0.5)*2,vy:Math.random()*-1-0.5,life:30});
+      }
+    }
+
+    if((keys["s"]||keys["arrowdown"])&&!this.onGround) this.vy+=1;
+
+    if(justPressed["p"]&&this.placeCooldown<=0){
+      let type=platformChoice;
+      if(type==="green") type="normal";
+      else if(type==="red") type="weak";
+      else if(type==="blue") type="moving";
+      platforms.push(new Platform(this.x,this.y+this.h,this.w*2,type));
+      this.placeCooldown=this.placeMaxCooldown;
+    }
+    if(this.placeCooldown>0) this.placeCooldown-=16;
+
+    this.vy+=0.5;
+    this.x+=this.vx;
+    this.y+=this.vy;
+
+    if(this.x<25) this.x=25;
+    if(this.x+this.w>canvas.width-25) this.x=canvas.width-25-this.w;
+
+    this.sweat.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.2;p.life--;});
+    this.sweat=this.sweat.filter(p=>p.life>0);
+
+    if(this.speedBoost>0) this.speedBoost-=0.1;
+  }
+  draw(){
+    ctx.fillStyle="#4af"; ctx.fillRect(this.x,this.y+10,this.w,this.h-10);
+    ctx.fillStyle="#fff"; ctx.fillRect(this.x+4,this.y,this.w-8,10);
+    ctx.fillStyle="#000"; ctx.fillRect(this.x+6,this.y+3,2,2);
+    ctx.fillRect(this.x+this.w-8,this.y+3,2,2);
+    ctx.fillStyle="#0ff";
+    this.sweat.forEach(p=>ctx.fillRect(p.x,p.y,2,2));
+    if(this.placeCooldown>0){
+      ctx.fillStyle="#ff0";
+      ctx.fillRect(this.x,this.y-5,(this.placeCooldown/this.placeMaxCooldown)*this.w,4);
+    }
+  }
+}
+
+class Platform{
+  constructor(x,y,w,type="normal"){
+    this.x=x; this.y=y; this.w=w; this.h=10; this.type=type; 
+    this.broken=false; this.dir=1; this.ability=null;
+    this.hasWall=Math.random()<0.2; 
+    if(Math.random()<0.15){
+      const abilities=["jump","speed","temp","slow","weakjump","shake"];
+      this.ability={type:abilities[Math.floor(Math.random()*abilities.length)],used:false};
+    }
+  }
+  update(){
+    if(this.type==="moving"&&!this.broken){ this.x+=this.dir*1; if(this.x<25||this.x+this.w>canvas.width-25) this.dir*=-1; }
+  }
+  draw(){
+    if(this.type==="normal") ctx.fillStyle="#6f6";
+    else if(this.type==="weak") ctx.fillStyle="#f66";
+    else if(this.type==="moving") ctx.fillStyle="#66f";
+    ctx.fillRect(this.x,this.y,this.w,this.h);
+    if(this.hasWall){ ctx.fillStyle="#888"; ctx.fillRect(this.x-5,this.y-50,5,50); ctx.fillRect(this.x+this.w,this.y-50,5,50); }
+    if(this.ability && !this.ability.used){
+      ctx.fillStyle=(["jump","speed","temp"].includes(this.ability.type)?"#ff0":"#f0f");
+      ctx.fillRect(this.x+this.w/2-5,this.y-10,10,10);
+    }
+  }
+}
+
+let player=new Player();
+let platforms=[];
+let startPlatform;
+let cameraY=0;
+let maxHeight=0;
+let deathBarrier={y:canvas.height,speed:0.3};
+
+function generateLevel(){
+  platforms=[];
+  let spacing,width;
+  if(difficulty==="easy"){ spacing=40;width=160;player.placeMaxCooldown=3000;deathBarrier.speed=0.2; }
+  else if(difficulty==="medium"){ spacing=70;width=70;player.placeMaxCooldown=5000;deathBarrier.speed=0.4; }
+  else{ spacing=110;width=50;player.placeMaxCooldown=7000;deathBarrier.speed=0.6; }
+
+  let y=canvas.height-60;
+  startPlatform=new Platform(canvas.width/2-60,y,120,"normal");
+  platforms.push(startPlatform);
+  for(let i=1;i<60;i++){
+    let typeRand=Math.random(),type="normal";
+    if(typeRand<0.1) type="weak"; else if(typeRand<0.2) type="moving";
+    platforms.push(new Platform(Math.random()*(canvas.width-100)+25,y-i*spacing,width+Math.random()*30,type));
+  }
+}
+
+function spawnPlatformAbove(){
+  let top=Math.min(...platforms.map(p=>p.y));
+  let spacing,width;
+  if(difficulty==="easy"){ spacing=40;width=160; }
+  else if(difficulty==="medium"){ spacing=70;width=70; }
+  else{ spacing=110;width=50; }
+  let typeRand=Math.random(),type="normal";
+  if(typeRand<0.1) type="weak"; else if(typeRand<0.2) type="moving";
+  platforms.push(new Platform(Math.random()*(canvas.width-100)+25,top-spacing,width+Math.random()*30,type));
+}
+
+function startGame(diff){
+  difficulty=diff;
+  document.getElementById("menu").style.display="none";
+  document.getElementById("gameOver").style.display="none";
+  state="playing";
+  generateLevel();
+  player.spawn(startPlatform.x+startPlatform.w/2-10,startPlatform.y-30);
+  cameraY=0; maxHeight=0; 
+  deathBarrier.y=canvas.height;
+  deathBarrier.speed=(diff==="easy"?0.2:diff==="medium"?0.4:0.6);
+}
+
+function restartGame(){ startGame(difficulty); }
+function quitToMenu(){ document.getElementById("menu").style.display="block"; document.getElementById("gameOver").style.display="none"; state="menu"; }
+
+function update(){
+  if(state!=="playing") return;
+  player.update(); player.onGround=false;
+  platforms.forEach(p=>p.update());
+
+  for(let p of platforms){
+    let prevBottom=player.y+player.h-player.vy;
+    if(player.x<p.x+p.w&&player.x+player.w>p.x&&prevBottom<=p.y&&player.y+player.h>=p.y){
+      if(p.type==="weak") p.broken=true;
+      player.y=p.y-player.h; player.vy=0; player.onGround=true; player.jumpCount=0;
+
+      if(p.ability && !p.ability.used){
+        let ab=p.ability;
+        if(["jump","speed","temp"].includes(ab.type)){
+          if(player.inventory.length<3){
+            for(let i=0;i<3;i++){ if(!player.inventory[i]){player.inventory[i]=ab; break;} }
+          }
+        } else {
+          if(ab.type==="slow") player.speedBoost=-2;
+          else if(ab.type==="weakjump") player.jumpBoost=-3;
+          else if(ab.type==="shake") player.vx+=Math.random()*4-2;
+        }
+        ab.used=true;
+      }
+    }
+  }
+
+  if(player.y<canvas.height/2){
+    let diff=canvas.height/2-player.y;
+    player.y=canvas.height/2; cameraY+=diff;
+    platforms.forEach(p=>p.y+=diff);
+    deathBarrier.y+=diff;
+  }
+
+  platforms=platforms.filter(p=>p.y<canvas.height+50&&!p.broken);
+  while(platforms.length<60) spawnPlatformAbove();
+
+  deathBarrier.y-=deathBarrier.speed;
+  if(player.y+player.h>=deathBarrier.y){ state="gameover"; document.getElementById("gameOver").style.display="block"; }
+
+  maxHeight=Math.max(maxHeight,Math.floor(cameraY));
+  let kph=Math.floor(Math.abs(player.vx)*3.6);
+  document.getElementById("ui").innerText="Height: "+maxHeight+" | Speed: "+kph+" KPH";
+
+  let invtxt="Inventory (Z/X/C): ";
+  for(let i=0;i<3;i++) invtxt+=player.inventory[i]?player.inventory[i].type.toUpperCase():"-";
+  document.getElementById("inventory").innerText=invtxt;
+
+  justPressed={};
+}
+
+function draw(){
+  ctx.fillStyle="#111"; ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle="#f80"; ctx.fillRect(0,0,25,canvas.height); ctx.fillRect(canvas.width-25,0,25,canvas.height);
+  ctx.fillStyle="#f00"; ctx.fillRect(0,deathBarrier.y,canvas.width,10);
+
+  if(state==="playing"){
+    ctx.fillStyle="rgba(255,255,255,0.05)"; ctx.font="20px sans-serif";
+    ctx.fillText("W/Space=Jump | A=Left | D=Right | S=FastFall | P=Place | Z/X/C=Use Ability",50,canvas.height-70);
+    platforms.forEach(p=>p.draw()); player.draw();
+  }
+}
+
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+loop();
+</script>
+</body>
+</html>
